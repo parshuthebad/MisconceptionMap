@@ -1,16 +1,17 @@
 """MisconceptionMap - finds WHERE and WHY a student's handwritten reasoning broke."""
 import base64, json, os, re, sqlite3, time
+from pathlib import Path
 from collections import Counter
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
 KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-DB = os.getenv("DB_PATH", "misconceptions.db")
+BASE_DIR = Path(__file__).resolve().parent
+DB = os.getenv("DB_PATH", str(BASE_DIR / "misconceptions.db"))
 LANGS = {"en": "English", "hi": "Hindi", "te": "Telugu", "ta": "Tamil", "bn": "Bengali", "mr": "Marathi"}
 
 PROMPT = """You are a patient teacher marking a student's handwritten solution (photo attached).
@@ -42,6 +43,11 @@ DEMO = {
 app = FastAPI(title="MisconceptionMap")
 
 
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "MisconceptionMap"}
+
+
 def db():
     c = sqlite3.connect(DB)
     c.execute("CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, ts REAL, subject TEXT, tag TEXT, step INT)")
@@ -59,7 +65,9 @@ def parse_json(text: str) -> dict:
 async def analyze(image: UploadFile = File(...), language: str = Form("en"), transcript: str = Form("")):
     data = await image.read()
     if not data or len(data) > 8_000_000:
-        raise HTTPException(400, "Upload a photo under 8 MB.")
+        raise HTTPException(400, "Upload a non-empty photo under 8 MB.")
+    if image.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(415, "Use a JPEG, PNG, or WebP image.")
     if not KEY:
         result = dict(DEMO)
     else:
@@ -101,9 +109,10 @@ def seed():
     return {"seeded": sum(n for _, n in sample)}
 
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
-
-
 @app.get("/")
 def index():
-    return FileResponse("static/index.html")
+    """Serve the checked-in single-page interface from the repository root."""
+    page = BASE_DIR / "index.html"
+    if not page.is_file():
+        raise HTTPException(404, "The web interface is missing.")
+    return FileResponse(page)
